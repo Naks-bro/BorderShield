@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from time import monotonic, sleep
 
 import cv2
@@ -68,6 +69,46 @@ def test_video_timing_and_eof(clip):
         source.close()
     assert times == pytest.approx([i / 10 for i in range(12)])
     assert source.closed
+
+
+@pytest.mark.parametrize("failure", ["metadata", "session_result", "both"])
+def test_finalization_failures_preserve_events_and_report_failure(clip, tmp_path, zone, monkeypatch, failure):
+    original_write = Path.write_text
+    if failure in {"metadata", "both"}:
+        def fail_metadata(path, *args, **kwargs):
+            if path.name == "run.json":
+                raise OSError("metadata disk unavailable")
+            return original_write(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "write_text", fail_metadata)
+    if failure in {"session_result", "both"}:
+        def fail_session_result(*args):
+            raise OSError("session database unavailable")
+        monkeypatch.setattr(EventRepository, "finish_session", fail_session_result)
+    controller = SessionController(Settings(str(clip), "fake.pt", str(tmp_path), save_video=False),
+                                   zone, tracker_factory=FakeTracker)
+    controller.start()
+    status = controller.wait(5)
+    assert status.state == "failed"
+    assert status.last_error
+    assert controller.stop()
+    assert FakeTracker.instances[-1].closed
+    repository = EventRepository(tmp_path)
+    events = repository.events(status.session_id)
+    assert len(events) == 1
+    assert cv2.imread(str(repository.evidence_path(events[0]["snapshot"]))) is not None
+    stored = repository.sessions()[0]
+    if failure == "metadata":
+        assert stored["state"] == "failed"
+        assert stored["details"]["result"]["last_error"] == status.last_error
+    elif failure == "session_result":
+        metadata = json.loads((tmp_path / "sessions" / status.session_id / "run.json").read_text())
+        assert metadata["result"]["state"] == "failed"
+        assert metadata["result"]["last_error"] == status.last_error
+        # An unavailable database cannot be updated, so never claim completion there.
+        assert stored["state"] == "starting"
+    else:
+        assert "metadata disk unavailable" in status.last_error
+        assert "session database unavailable" in status.last_error
 
 
 def test_pause_stop_no_skipped_file_frames(clip, tmp_path, zone):

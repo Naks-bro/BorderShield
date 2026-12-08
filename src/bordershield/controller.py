@@ -178,16 +178,33 @@ class SessionController:
             with self.lock:
                 self.status.elapsed = monotonic() - origin
                 result = asdict(replace(self.status, state=terminal))
-            try:
-                if registered:
-                    repository.finish_session(self.status.session_id, terminal, result)
-                if output is not None:
-                    metadata["result"] = result
-                    (output / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-            except Exception as exc:
+            def finalization_failed(message):
+                nonlocal terminal, result
                 terminal = "failed"
                 with self.lock:
-                    self.status.last_error = self.status.last_error or f"Could not save run result: {exc}"
+                    prior = self.status.last_error
+                    self.status.last_error = f"{prior}; {message}" if prior else message
+                    result = asdict(replace(self.status, state=terminal))
+
+            # Metadata failure must be reflected in the authoritative session row.
+            # A database failure is also reflected in metadata where writing is possible.
+            if output is not None:
+                try:
+                    metadata["result"] = result
+                    (output / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+                except Exception as exc:
+                    finalization_failed(f"Could not save run metadata: {exc}")
+            if registered:
+                try:
+                    repository.finish_session(self.status.session_id, terminal, result)
+                except Exception as exc:
+                    finalization_failed(f"Could not save session result: {exc}")
+                    if output is not None:
+                        try:
+                            metadata["result"] = result
+                            (output / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+                        except Exception as metadata_exc:
+                            finalization_failed(f"Could not save failure metadata: {metadata_exc}")
             with self.lock:
                 self.status.state = terminal
                 self.lock.notify_all()
