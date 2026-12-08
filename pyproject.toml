@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=78"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bordershield"
+version = "0.1.0"
+description = "Local person tracking and perimeter intrusion assessment"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+  "ultralytics==8.4.173",
+  "opencv-python==5.0.0.93",
+  "streamlit==1.68.0",
+  "psutil==7.2.2",
+  "lap==0.5.13",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.1.1"]
+
+[project.scripts]
+bordershield = "bordershield.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bordershield = ["frontend/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

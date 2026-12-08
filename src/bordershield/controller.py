@@ -1,0 +1,193 @@
+import json
+import hashlib
+from importlib.metadata import version
+from dataclasses import asdict, replace
+from pathlib import Path
+from threading import Condition, Thread
+from time import monotonic
+from uuid import uuid4
+
+from .assessment import IntrusionEngine
+from .geometry import Zone
+from .records import Settings, Status
+from .storage import EventRepository, EvidenceManager
+from .vision import AnnotatedVideo, VideoInput, YoloTracker, annotate
+
+ACTIVE = {"starting", "running", "pausing", "paused", "stopping"}
+
+
+class SessionController:
+    def __init__(self, settings: Settings, zone: Zone, *, source_factory=VideoInput,
+                 tracker_factory=YoloTracker, lease_seconds: float | None = None):
+        self.settings, self.zone = settings, zone
+        self.source_factory, self.tracker_factory = source_factory, tracker_factory
+        self.lease_seconds = lease_seconds
+        self.status = Status(str(uuid4()))
+        self.lock = Condition()
+        self.thread: Thread | None = None
+        self._stop = self._pause = False
+        self._latest = None
+        self._heartbeat = monotonic()
+
+    def start(self):
+        with self.lock:
+            if self.status.state != "idle":
+                raise RuntimeError("Create a fresh controller for a new session")
+            self.status.state = "starting"
+            self.thread = Thread(target=self._run, name=f"bordershield-{self.status.session_id}", daemon=True)
+            self.thread.start()
+
+    def touch(self):
+        with self.lock:
+            self._heartbeat = monotonic()
+
+    def snapshot(self) -> tuple[Status, object]:
+        with self.lock:
+            return replace(self.status), self._latest
+
+    def pause(self):
+        with self.lock:
+            if self.status.state == "running":
+                self._pause = True
+                self.status.state = "pausing"
+                self.lock.notify_all()
+
+    def resume(self):
+        with self.lock:
+            if self.status.state in {"paused", "pausing"}:
+                self._pause = False
+                self.lock.notify_all()
+
+    def stop(self, timeout: float = 10):
+        with self.lock:
+            if self.status.state in ACTIVE:
+                self._stop = True
+                self.status.state = "stopping"
+                self.lock.notify_all()
+        if self.thread is not None:
+            self.thread.join(timeout)
+        return self.thread is None or not self.thread.is_alive()
+
+    def wait(self, timeout: float | None = None):
+        if self.thread:
+            self.thread.join(timeout)
+        return self.snapshot()[0]
+
+    def _expired(self):
+        return self.lease_seconds is not None and monotonic() - self._heartbeat > self.lease_seconds
+
+    def _run(self):
+        source = tracker = writer = repository = None
+        registered = False
+        terminal = "completed"
+        origin = monotonic()
+        processing_seconds = 0.0
+        resume_reset = False
+        metadata = {}
+        output = None
+        try:
+            import psutil
+
+            process = psutil.Process()
+            process.cpu_percent()
+            repository = EventRepository(self.settings.data_dir)
+            repository.create_session(self.status.session_id,
+                                      {"settings": asdict(self.settings), "zone": self.zone.to_dict()})
+            registered = True
+            output = repository.root / "sessions" / self.status.session_id
+            output.mkdir(parents=True, exist_ok=False)
+            evidence = EvidenceManager(repository)
+            engine = IntrusionEngine(self.status.session_id, self.zone,
+                                     self.settings.boundary_margin, self.settings.track_expiry,
+                                     self.settings.recovery_seconds, self.settings.recovery_speed,
+                                     self.settings.recovery_distance)
+            tracker = self.tracker_factory(self.settings)
+            source = self.source_factory(self.settings.source, self.settings.fps_override)
+            metadata = {"schema_version": 1, "session_id": self.status.session_id,
+                        "settings": asdict(self.settings), "zone": self.zone.to_dict(),
+                        "source_fps": source.fps}
+            weights_path = Path(self.settings.weights)
+            if weights_path.is_file():
+                with weights_path.open("rb") as weights_file:
+                    metadata["model_sha256"] = hashlib.file_digest(weights_file, "sha256").hexdigest()
+            metadata["versions"] = {name: version(name) for name in ("ultralytics", "opencv-python", "streamlit")}
+            while True:
+                with self.lock:
+                    if self._stop or self._expired():
+                        terminal = "stopped"
+                        break
+                    if self._pause:
+                        if isinstance(self.settings.source, int) and source is not None:
+                            source.close()
+                            source = None
+                            resume_reset = True
+                        self.status.state = "paused"
+                        self.lock.wait(timeout=0.25)
+                        continue
+                    self.status.state = "running"
+                if resume_reset:
+                    source = self.source_factory(self.settings.source, self.settings.fps_override)
+                    tracker.reset()
+                    engine.reset()
+                    resume_reset = False
+                frame = source.read()
+                if frame is None:
+                    break
+                if isinstance(self.settings.source, int):
+                    frame = replace(frame, index=self.status.frames, source_time=monotonic() - origin)
+                started = monotonic()
+                tracks = tracker.infer(frame.image)
+                events = engine.update(frame, tracks)
+                rendered = annotate(frame.image, tracks, self.zone, events)
+                for event in events:
+                    saved = evidence.persist(event, rendered)
+                    with self.lock:
+                        self.status.events += 1
+                        self.status.latest_event = saved.to_dict()
+                if self.settings.save_video:
+                    if writer is None:
+                        if source.fps is None:
+                            raise ValueError("Annotated video needs FPS; set an override or disable video output")
+                        writer = AnnotatedVideo(output / "annotated.mp4", source.fps, rendered)
+                        metadata["output_fps"] = source.fps
+                        metadata["dimensions"] = [rendered.shape[1], rendered.shape[0]]
+                    writer.write(rendered)
+                processing_seconds += monotonic() - started
+                with self.lock:
+                    self._latest = rendered
+                    self.status.frames += 1
+                    self.status.elapsed = monotonic() - origin
+                    self.status.processing_fps = self.status.frames / max(processing_seconds, 1e-9)
+                    self.status.cpu_percent = process.cpu_percent()
+                    self.status.ram_mb = process.memory_info().rss / (1024 * 1024)
+                    if self.settings.max_frames and self.status.frames >= self.settings.max_frames:
+                        break
+        except Exception as exc:
+            terminal = "failed"
+            with self.lock:
+                self.status.last_error = f"{type(exc).__name__}: {exc}"
+        finally:
+            for resource in (writer, source, tracker):
+                if resource is not None:
+                    try:
+                        resource.close()
+                    except Exception as exc:
+                        terminal = "failed"
+                        with self.lock:
+                            self.status.last_error = self.status.last_error or f"Cleanup failed: {exc}"
+            with self.lock:
+                self.status.elapsed = monotonic() - origin
+                result = asdict(replace(self.status, state=terminal))
+            try:
+                if registered:
+                    repository.finish_session(self.status.session_id, terminal, result)
+                if output is not None:
+                    metadata["result"] = result
+                    (output / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+            except Exception as exc:
+                terminal = "failed"
+                with self.lock:
+                    self.status.last_error = self.status.last_error or f"Could not save run result: {exc}"
+            with self.lock:
+                self.status.state = terminal
+                self.lock.notify_all()

@@ -1,0 +1,93 @@
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from bordershield.assessment import IntrusionEngine
+from bordershield.geometry import Zone
+from bordershield.records import Frame, Settings, Track
+
+
+def frame(time, width=100, height=100):
+    return Frame(round(time * 10), time, "test", np.zeros((height, width, 3), np.uint8))
+
+
+def person(x, tid=1):
+    return Track(tid, 0.9, (x - 2, 10, x + 2, 60))
+
+
+@pytest.mark.parametrize("vertices", [[], [(0, 0), (1, 1)],
+    [(0, 0), (1, 0), (0, 0)], [(0, 0), (0.5, 0), (1, 0)],
+    [(0, 0), (1, 1), (1, 0), (0, 1)], [(0, 0), (2, 0), (1, 1)],
+    [(0, 0), (float('nan'), 0), (1, 1)],
+    [(0, 0), (1, 0), (0.5, 0), (1, 1), (0, 1)]])
+def test_invalid_polygon(vertices):
+    with pytest.raises(ValueError):
+        Zone(tuple(vertices))
+
+
+def test_concave_polygon_roundtrip(tmp_path):
+    zone = Zone(((0, 0), (1, 0), (1, 1), (0.5, 0.5), (0, 1)))
+    assert zone.classify((0.5, 0.25), 100, 100, 0) == "inside"
+    assert zone.classify((0.5, 0.9), 100, 100, 0) == "outside"
+    path = tmp_path / "zone.json"
+    zone.save(path)
+    assert Zone.load(path) == zone
+
+
+@pytest.mark.parametrize("width,height", [(100, 100), (1000, 500), (500, 1000)])
+def test_scaled_boundary(zone, width, height):
+    assert zone.classify((0.5, 0.6), width, height, .005) == "boundary"
+    assert zone.classify((0.7, 0.6), width, height, .005) == "inside"
+    assert zone.classify((0.3, 0.6), width, height, .005) == "outside"
+
+
+def test_entry_exit_reentry_and_initial_presence(zone):
+    engine = IntrusionEngine("session", zone)
+    assert not engine.update(frame(0), [person(60)])
+    assert not engine.update(frame(.1), [person(60)])
+    assert not engine.update(frame(.2), [person(40)])
+    events = engine.update(frame(.3), [person(60)])
+    assert len(events) == 1
+    assert events[0].position == (.6, .6)
+    assert not engine.update(frame(.4), [person(70)])
+    engine.update(frame(.5), [person(40)])
+    assert len(engine.update(frame(.6), [person(60)])) == 1
+
+
+def test_boundary_jitter_and_expiry(zone):
+    engine = IntrusionEngine("session", zone)
+    engine.update(frame(0), [person(40)])
+    assert not engine.update(frame(.1), [person(50)])
+    assert not engine.update(frame(.2), [person(49.9)])
+    assert len(engine.update(frame(.3), [person(60)])) == 1
+    engine.update(frame(.4), [person(40)])
+    assert not engine.update(frame(1.5), [person(60)])
+
+
+def test_prolonged_boundary_clears_history(zone):
+    engine = IntrusionEngine("session", zone)
+    engine.update(frame(0), [person(40)])
+    for t in [.2, .5, .9, 1.1]:
+        assert not engine.update(frame(t), [person(50)])
+    assert not engine.update(frame(1.2), [person(60)])
+
+
+def test_missing_frames_multiple_people_reset(zone):
+    engine = IntrusionEngine("session", zone)
+    engine.update(frame(0), [person(40), person(40, 2)])
+    engine.update(frame(.1), [])
+    assert len(engine.update(frame(.2), [person(60), person(60, 2)])) == 2
+    engine.reset()
+    assert not engine.update(frame(0), [person(60)])
+    with pytest.raises(ValueError):
+        engine.update(frame(-1), [])
+
+
+@pytest.mark.parametrize("kwargs", [{"confidence":float('nan')}, {"track_expiry":0},
+    {"boundary_margin":float('inf')}, {"fps_override":0}, {"max_frames":0}, {"image_size":100},
+    {"recovery_seconds":-1}, {"recovery_seconds":float('nan')}, {"recovery_speed":0},
+    {"recovery_distance":float('inf')}])
+def test_settings_reject_invalid(kwargs):
+    with pytest.raises(ValueError):
+        Settings("clip.avi", "local.pt", **kwargs)
