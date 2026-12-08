@@ -1,0 +1,31 @@
+name: Container
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - run: docker build --platform linux/amd64 -t bordershield:test .
+      - name: Run deterministic suite inside the offline container
+        run: >-
+          docker run --rm --network none
+          --mount type=bind,source="$PWD/tests",target=/app/tests,readonly
+          bordershield:test python -m pytest -q -p no:cacheprovider
+          --basetemp=/tmp/bordershield-tests
+      - name: Check dashboard health
+        run: |
+          docker run -d --name bordershield-check -p 127.0.0.1:8501:8501 bordershield:test
+          for attempt in $(seq 1 30); do
+            if curl --fail http://127.0.0.1:8501/_stcore/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs bordershield-check
+          exit 1
+      - name: Clean up dashboard
+        if: always()
+        run: docker rm -f bordershield-check || true

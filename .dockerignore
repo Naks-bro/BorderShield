@@ -1,0 +1,15 @@
+# Allowlist the build context: never send local evidence, footage or secrets.
+**
+!Dockerfile
+!.dockerignore
+!pyproject.toml
+!requirements-cpu.lock
+!src/
+!src/**
+!config/
+!config/zone.example.json
+!.streamlit/
+!.streamlit/config.toml
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/

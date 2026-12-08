@@ -13,6 +13,7 @@ dist/
 data/
 output/
 models/
+videos/
 *.pt
 *.onnx
 *.sqlite*

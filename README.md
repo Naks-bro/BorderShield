@@ -30,6 +30,57 @@ evidence review and JSON export. Local-camera input refers to the machine runnin
 the app, not a remote browser's camera. Closing the dashboard stops its unattended
 worker after 60 seconds. Stop the Streamlit server with Ctrl+C.
 
+Inference defaults to size 320 with a 2-CPU-thread budget (`--cpu-threads` on
+the CLI) for responsive CPU playback; larger inference sizes may detect smaller
+people but process more slowly. The first session in a dashboard process spends
+several seconds loading the local model and warming the detector (the Monitor
+tab shows the phase and startup time); later sessions start faster. If
+processing falls below the source frame rate, recorded frames are still
+processed in order, so playback can lag behind source timing.
+
+## Run in a container (Windows, Linux and macOS)
+
+Install Docker with Compose; on Windows use Docker Desktop with Linux containers
+(WSL 2). From a copy of this repository, create `models/` and `videos/`, put trusted
+`.pt` weights in `models/` and a recorded clip in `videos/`. No host Python setup
+is needed. Run these commands from the repository in PowerShell or a terminal:
+
+```bash
+docker compose up --build -d
+docker compose logs -f
+```
+
+Open **http://localhost:8501**. In Setup use `/app/videos/your-clip.mp4`,
+`/app/models/yolo26n.pt` and data directory `data`. These are container paths;
+host paths such as `C:\Videos\clip.mp4` are not visible inside the app. The model
+and video folders are mounted read-only. The first build needs internet access
+for dependencies; monitoring uses your local weights.
+
+The same image runs the CLI:
+
+```bash
+docker compose run --rm bordershield python -m bordershield run --video /app/videos/your-clip.mp4 --weights /app/models/yolo26n.pt --zone config/zone.example.json --data-dir data --max-frames 30
+docker compose run --rm bordershield python -m bordershield export --data-dir data
+docker compose stop
+```
+
+Use a zone appropriate to your clip. Dashboard and CLI history share a persistent
+Docker volume. `docker compose down` preserves it; `docker compose down -v`
+deletes it. JSON exports reference snapshots; to copy the complete history and
+evidence to the host, stop monitoring, then run:
+
+```bash
+docker compose cp bordershield:/app/data ./bordershield-backup
+```
+
+The container runs as a non-root user and exposes the dashboard only on localhost.
+It uses the existing Linux x86-64 CPU dependency lock. Intel/AMD hosts are the
+initial target; ARM laptops use emulation and may be substantially slower.
+Windows/macOS execution still needs host verification. Containerization does not
+resolve inference speed or startup delays. Host webcams are not mapped by this
+configuration: use recorded video for portable runs; physical camera access needs
+platform-specific setup and remains unverified.
+
 ## Command line
 
 ```bash

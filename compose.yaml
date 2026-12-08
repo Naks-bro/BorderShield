@@ -1,0 +1,30 @@
+name: bordershield
+services:
+  bordershield:
+    build: .
+    image: bordershield:local
+    # Keep the Linux x86-64 CPU environment consistent across host systems.
+    platform: linux/amd64
+    init: true
+    ports:
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - type: volume
+        source: bordershield-data
+        target: /app/data
+      - type: bind
+        source: ./models
+        target: /app/models
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./videos
+        target: /app/videos
+        read_only: true
+        bind:
+          create_host_path: false
+    stop_grace_period: 30s
+
+volumes:
+  bordershield-data:
