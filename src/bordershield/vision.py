@@ -70,10 +70,24 @@ class YoloTracker:
 
         self.settings = settings
         self.model = YOLO(str(weights))
+        self.model.add_callback("on_predict_start", self._configure_cpu)
         names = self.model.names
         self.person_ids = [int(key) for key, value in names.items() if value == "person"]
         if not self.person_ids:
             raise ValueError("Selected model has no person class")
+
+    def _configure_cpu(self, predictor):
+        if predictor.device.type == "cpu":
+            import torch
+
+            # Device setup resets the library's thread count. Apply our budget
+            # after setup, before warm-up/forward, without clearing caches per frame.
+            if torch.get_num_threads() != self.settings.cpu_threads:
+                torch.set_num_threads(self.settings.cpu_threads)
+
+    def warmup(self, image):
+        self.infer(image)
+        self.reset()  # Warm-up observations must not become session track history.
 
     def infer(self, image) -> list[Track]:
         results = self.model.track(image, persist=True, tracker="bytetrack.yaml",

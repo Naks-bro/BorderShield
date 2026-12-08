@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from threading import Event
 from time import monotonic, sleep
 
 import cv2
@@ -69,6 +70,146 @@ def test_video_timing_and_eof(clip):
         source.close()
     assert times == pytest.approx([i / 10 for i in range(12)])
     assert source.closed
+
+
+def test_warmup_resets_tracker_without_consuming_first_recorded_frame(clip, tmp_path, zone):
+    calls = []
+    class WarmingTracker(FakeTracker):
+        def warmup(self, image):
+            calls.append(("warmup", round(float(image.mean()))))
+            self.infer(image)
+            self.reset()
+        def infer(self, image):
+            calls.append(("infer", round(float(image.mean()))))
+            return super().infer(image)
+    controller = SessionController(Settings(str(clip), "fake.pt", str(tmp_path), save_video=False),
+                                   zone, tracker_factory=WarmingTracker)
+    controller.start()
+    status = controller.wait(5)
+    assert status.state == "completed", status.last_error
+    assert status.frames == 12
+    assert status.events == 1
+    assert calls[:3] == [("warmup", 0), ("infer", 0), ("infer", 0)]
+    assert [value for kind, value in calls[2:]] == pytest.approx([i * 10 for i in range(12)], abs=2)
+    assert status.startup_seconds > 0
+    assert status.frame_latency_ms > 0
+    assert status.source_fps == 10
+
+
+def test_camera_warmup_reopens_source_and_processes_fresh_frame(tmp_path, zone):
+    class TaggedCamera:
+        instances = []
+
+        def __init__(self, source, fps):
+            self.fps = 10
+            self.closed = False
+            self.index = 0
+            self.tag = len(self.instances) * 50
+            self.instances.append(self)
+
+        def read(self):
+            frame = Frame(self.index, self.index / 10, "test",
+                          np.full((120, 160, 3), self.tag + self.index, np.uint8))
+            self.index += 1
+            return frame
+
+        def close(self):
+            self.closed = True
+
+    calls = []
+    class WarmingTracker(FakeTracker):
+        def warmup(self, image):
+            calls.append(("warmup", round(float(image.mean()))))
+            self.infer(image)
+            self.reset()
+
+        def infer(self, image):
+            calls.append(("infer", round(float(image.mean()))))
+            return super().infer(image)
+
+    controller = SessionController(Settings(0, "fake.pt", str(tmp_path), save_video=False), zone,
+                                   source_factory=TaggedCamera, tracker_factory=WarmingTracker)
+    controller.start()
+    await_state(controller, {"running"})
+    assert [camera.closed for camera in TaggedCamera.instances] == [True, False]
+    assert controller.stop(5)
+    assert controller.snapshot()[0].state == "stopped"
+    assert all(camera.closed for camera in TaggedCamera.instances)
+    assert FakeTracker.instances[-1].closed
+    # Warm-up saw only the first camera's first frame; monitoring starts on the
+    # reopened camera's fresh first frame, never a buffered or replayed one.
+    assert calls[:3] == [("warmup", 0), ("infer", 0), ("infer", 50)]
+    assert all(value >= 50 for _, value in calls[2:])
+
+
+@pytest.mark.parametrize("blocked_phase", ["factory", "warmup"])
+def test_stop_during_startup_still_cleans_up(tmp_path, zone, blocked_phase):
+    entered, release = Event(), Event()
+
+    class BlockingTracker(FakeTracker):
+        def warmup(self, image):
+            if blocked_phase == "warmup":
+                entered.set()
+                assert release.wait(5)
+            self.infer(image)
+            self.reset()
+
+    def tracker_factory(settings):
+        if blocked_phase == "factory":
+            entered.set()
+            assert release.wait(5)
+        return BlockingTracker(settings)
+
+    controller = SessionController(Settings(0, "fake.pt", str(tmp_path), save_video=False), zone,
+                                   source_factory=FakeCamera, tracker_factory=tracker_factory)
+    controller.start()
+    assert entered.wait(5)
+    # The blocking load/warm-up call cannot be interrupted, but the stop request
+    # is latched and honoured as soon as startup yields to the frame loop.
+    assert not controller.stop(timeout=.2)
+    release.set()
+    status = controller.wait(5)
+    assert status.state == "stopped", status.last_error
+    assert status.frames == 0
+    assert FakeTracker.instances[-1].closed
+    assert FakeCamera.instances
+    assert all(camera.closed for camera in FakeCamera.instances[-2:])
+
+
+def test_file_pause_resume_replays_no_startup_frame(clip, tmp_path, zone):
+    sources = []
+    def source_factory(source, fps):
+        video = VideoInput(source, fps)
+        sources.append(video)
+        return video
+
+    seen = []
+    class RecordingTracker(FakeTracker):
+        def warmup(self, image):
+            self.infer(image)
+            self.reset()
+
+        def infer(self, image):
+            seen.append(round(float(image.mean())))
+            return super().infer(image)
+
+    controller = SessionController(Settings(str(clip), "fake.pt", str(tmp_path), save_video=False),
+                                   zone, source_factory=source_factory,
+                                   tracker_factory=RecordingTracker)
+    controller.start()
+    await_state(controller, {"running"})
+    controller.pause()
+    status = await_state(controller, {"paused"})
+    processed_at_pause = status.frames
+    sleep(.1)
+    assert controller.snapshot()[0].frames == processed_at_pause
+    controller.resume()
+    assert controller.wait(5).frames == 12
+    # Warm-up consumed the pre-read frame for the detector only; every recorded
+    # frame is then processed exactly once, in order, across pause/resume.
+    assert seen[0] == 0  # warm-up inference on the pre-read first frame
+    assert seen[1:] == pytest.approx([i * 10 for i in range(12)], abs=2)
+    assert len(sources) == 1  # a file source is never reopened on resume
 
 
 @pytest.mark.parametrize("failure", ["metadata", "session_result", "both"])

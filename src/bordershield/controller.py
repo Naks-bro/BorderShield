@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Condition, Thread
 from time import monotonic
 from uuid import uuid4
+from collections import deque
 
 from .assessment import IntrusionEngine
 from .geometry import Zone
@@ -82,6 +83,7 @@ class SessionController:
         terminal = "completed"
         origin = monotonic()
         processing_seconds = 0.0
+        recent_processing = deque(maxlen=30)
         resume_reset = False
         metadata = {}
         output = None
@@ -101,8 +103,15 @@ class SessionController:
                                      self.settings.boundary_margin, self.settings.track_expiry,
                                      self.settings.recovery_seconds, self.settings.recovery_speed,
                                      self.settings.recovery_distance)
-            tracker = self.tracker_factory(self.settings)
+            with self.lock:
+                self.status.phase = "Opening video source"
             source = self.source_factory(self.settings.source, self.settings.fps_override)
+            first_frame = source.read()
+            with self.lock:
+                if first_frame is not None:
+                    self._latest = first_frame.image.copy()
+                self.status.phase = "Loading local model"
+            tracker = self.tracker_factory(self.settings)
             metadata = {"schema_version": 1, "session_id": self.status.session_id,
                         "settings": asdict(self.settings), "zone": self.zone.to_dict(),
                         "source_fps": source.fps}
@@ -111,6 +120,20 @@ class SessionController:
                 with weights_path.open("rb") as weights_file:
                     metadata["model_sha256"] = hashlib.file_digest(weights_file, "sha256").hexdigest()
             metadata["versions"] = {name: version(name) for name in ("ultralytics", "opencv-python", "streamlit")}
+            if first_frame is not None and hasattr(tracker, "warmup"):
+                with self.lock:
+                    self.status.phase = "Warming detector; tracking resets before monitoring"
+                    self._latest = first_frame.image.copy()
+                tracker.warmup(first_frame.image)
+                if isinstance(self.settings.source, int):
+                    # Frames buffered while the detector warmed are stale for live use.
+                    source.close()
+                    source = self.source_factory(self.settings.source, self.settings.fps_override)
+                    first_frame = source.read()
+            with self.lock:
+                self.status.startup_seconds = monotonic() - origin
+                self.status.source_fps = source.fps
+            first_pending = True
             while True:
                 with self.lock:
                     if self._stop or self._expired():
@@ -122,15 +145,19 @@ class SessionController:
                             source = None
                             resume_reset = True
                         self.status.state = "paused"
+                        self.status.phase = "Paused"
                         self.lock.wait(timeout=0.25)
                         continue
                     self.status.state = "running"
+                    self.status.phase = "Processing frames"
                 if resume_reset:
                     source = self.source_factory(self.settings.source, self.settings.fps_override)
                     tracker.reset()
                     engine.reset()
+                    first_pending = False
                     resume_reset = False
-                frame = source.read()
+                frame = first_frame if first_pending else source.read()
+                first_pending = False
                 if frame is None:
                     break
                 if isinstance(self.settings.source, int):
@@ -152,12 +179,15 @@ class SessionController:
                         metadata["output_fps"] = source.fps
                         metadata["dimensions"] = [rendered.shape[1], rendered.shape[0]]
                     writer.write(rendered)
-                processing_seconds += monotonic() - started
+                frame_seconds = monotonic() - started
+                processing_seconds += frame_seconds
+                recent_processing.append(frame_seconds)
                 with self.lock:
                     self._latest = rendered
                     self.status.frames += 1
                     self.status.elapsed = monotonic() - origin
-                    self.status.processing_fps = self.status.frames / max(processing_seconds, 1e-9)
+                    self.status.processing_fps = len(recent_processing) / max(sum(recent_processing), 1e-9)
+                    self.status.frame_latency_ms = frame_seconds * 1000
                     self.status.cpu_percent = process.cpu_percent()
                     self.status.ram_mb = process.memory_info().rss / (1024 * 1024)
                     if self.settings.max_frames and self.status.frames >= self.settings.max_frames:
@@ -177,13 +207,16 @@ class SessionController:
                             self.status.last_error = self.status.last_error or f"Cleanup failed: {exc}"
             with self.lock:
                 self.status.elapsed = monotonic() - origin
+                self.status.phase = terminal.capitalize()
                 result = asdict(replace(self.status, state=terminal))
+                metadata["processing_seconds"] = processing_seconds
             def finalization_failed(message):
                 nonlocal terminal, result
                 terminal = "failed"
                 with self.lock:
                     prior = self.status.last_error
                     self.status.last_error = f"{prior}; {message}" if prior else message
+                    self.status.phase = "Failed"
                     result = asdict(replace(self.status, state=terminal))
 
             # Metadata failure must be reflected in the authoritative session row.

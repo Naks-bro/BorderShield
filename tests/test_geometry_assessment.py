@@ -87,7 +87,8 @@ def test_missing_frames_multiple_people_reset(zone):
 @pytest.mark.parametrize("kwargs", [{"confidence":float('nan')}, {"track_expiry":0},
     {"boundary_margin":float('inf')}, {"fps_override":0}, {"max_frames":0}, {"image_size":100},
     {"recovery_seconds":-1}, {"recovery_seconds":float('nan')}, {"recovery_speed":0},
-    {"recovery_distance":float('inf')}])
+    {"recovery_distance":float('inf')}, {"cpu_threads":0}, {"cpu_threads":33},
+    {"cpu_threads":1.5}, {"cpu_threads":True}])
 def test_settings_reject_invalid(kwargs):
     with pytest.raises(ValueError):
         Settings("clip.avi", "local.pt", **kwargs)

@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -9,7 +10,7 @@ import pytest
 from bordershield.benchmark import compare_models
 from bordershield.cli import main
 from bordershield.records import Settings
-from bordershield.vision import VideoInput
+from bordershield.vision import VideoInput, YoloTracker
 from conftest import FakeTracker
 
 
@@ -57,6 +58,20 @@ def test_explicit_fps_overrides_source_timing(clip):
         assert [source.read().source_time for _ in range(3)] == pytest.approx([0, .05, .1])
     finally:
         source.close()
+
+
+def test_cpu_budget_applies_after_library_setup_without_repeated_resets(monkeypatch):
+    calls = []
+    runtime = SimpleNamespace(get_num_threads=lambda: 7, set_num_threads=calls.append)
+    monkeypatch.setitem(sys.modules, "torch", runtime)
+    tracker = object.__new__(YoloTracker)
+    tracker.settings = Settings("clip.avi", "local.pt", cpu_threads=2)
+    tracker._configure_cpu(SimpleNamespace(device=SimpleNamespace(type="cpu")))
+    assert calls == [2]
+    runtime.get_num_threads = lambda: 2
+    tracker._configure_cpu(SimpleNamespace(device=SimpleNamespace(type="cpu")))
+    tracker._configure_cpu(SimpleNamespace(device=SimpleNamespace(type="cuda")))
+    assert calls == [2]
 
 
 def test_camera_disconnect_and_failed_open(monkeypatch):

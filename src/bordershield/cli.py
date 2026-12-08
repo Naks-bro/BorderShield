@@ -21,7 +21,8 @@ def parser():
     run.add_argument("--zone", required=True, help="JSON polygon configuration")
     run.add_argument("--data-dir", default="data")
     run.add_argument("--confidence", type=float, default=0.35)
-    run.add_argument("--image-size", type=int, default=640)
+    run.add_argument("--image-size", type=int, default=320)
+    run.add_argument("--cpu-threads", type=int, default=2)
     run.add_argument("--device", default="cpu")
     run.add_argument("--fps", type=float)
     run.add_argument("--boundary-margin", type=float, default=0.005)
@@ -40,7 +41,8 @@ def parser():
     compare.add_argument("--weights", nargs="+", required=True)
     compare.add_argument("--frames", type=int, default=100)
     compare.add_argument("--warmup", type=int, default=3)
-    compare.add_argument("--image-size", type=int, default=640)
+    compare.add_argument("--image-size", type=int, default=320)
+    compare.add_argument("--cpu-threads", type=int, default=2)
     compare.add_argument("--confidence", type=float, default=0.35)
     compare.add_argument("--device", default="cpu")
     compare.add_argument("--fps", type=float)
@@ -70,7 +72,7 @@ def main(argv=None) -> int:
             if output.exists():
                 raise FileExistsError("Benchmark output already exists; choose a new output filename")
             report = compare_models(args.video, args.weights, args.frames, args.warmup,
-                                    args.image_size, args.confidence, args.device, args.fps)
+                                    args.image_size, args.confidence, args.device, args.fps, args.cpu_threads)
             with output.open("x", encoding="utf-8") as handle:
                 handle.write(json.dumps(report, indent=2))
             print(json.dumps(report, indent=2))
@@ -83,7 +85,8 @@ def main(argv=None) -> int:
                             boundary_margin=args.boundary_margin, track_expiry=args.track_expiry,
                             recovery_seconds=args.recovery_seconds, recovery_speed=args.recovery_speed,
                             recovery_distance=args.recovery_distance,
-                            max_frames=args.max_frames, save_video=not args.no_video)
+                            max_frames=args.max_frames, save_video=not args.no_video,
+                            cpu_threads=args.cpu_threads)
         controller = SessionController(settings, Zone.load(args.zone))
         controller.start()
         try:

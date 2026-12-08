@@ -2,6 +2,14 @@
 address = "127.0.0.1"
 headless = true
 
+# Streamlit otherwise runs a full gc.collect(2) after every script/fragment
+# run. With Torch loaded that collection takes ~150 ms while holding the GIL,
+# and at the monitor fragment's 0.2 s cadence it starves the inference worker
+# (measured: ~0.2 FPS with it, ~16 FPS without). Cyclic GC still runs on its
+# normal thresholds; only the forced per-run collection is disabled.
+[runner]
+postScriptGC = false
+
 [browser]
 gatherUsageStats = false
 

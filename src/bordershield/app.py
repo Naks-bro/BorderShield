@@ -47,7 +47,10 @@ def main():
             weights = st.text_input("Local model weights (.pt)", value="models/yolo26n.pt", disabled=page_active)
             data_dir = st.text_input("Local data directory", value="data", disabled=page_active)
             confidence = st.slider("Person confidence", 0.05, 0.95, 0.35, disabled=page_active)
-            image_size = st.selectbox("Inference size", [320, 480, 640, 960], index=2, disabled=page_active)
+            image_size = st.selectbox("Inference size", [320, 480, 640, 960], index=0, disabled=page_active)
+            st.caption("320 is the responsive CPU default. Higher sizes may detect smaller people but process more slowly.")
+            cpu_threads = int(st.number_input("CPU inference threads", min_value=1, max_value=32,
+                                              value=2, disabled=page_active))
             fps = st.number_input("FPS override (0 = source timing)", min_value=0.0, value=0.0, disabled=page_active)
             save_video = st.checkbox("Save annotated video", value=True, disabled=page_active)
             with st.expander("Entry rules"):
@@ -94,7 +97,7 @@ def main():
                 settings = Settings(source, weights, data_dir, confidence=confidence,
                                     image_size=image_size, fps_override=fps or None,
                                     boundary_margin=margin, track_expiry=expiry, save_video=save_video,
-                                    recovery_seconds=recovery)
+                                    recovery_seconds=recovery, cpu_threads=cpu_threads)
                 controller = SessionController(settings, st.session_state.zone, lease_seconds=60)
                 st.session_state.controller = controller
                 controller.start()
@@ -102,7 +105,7 @@ def main():
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
     with monitoring:
-        @st.fragment(run_every=0.5)
+        @st.fragment(run_every=0.2)
         def monitor():
             current = st.session_state.get("controller")
             if current is None:
@@ -113,6 +116,7 @@ def main():
             if (status.state in ACTIVE) != page_active:
                 st.rerun()
             st.subheader(status.state.capitalize())
+            st.caption(status.phase)
             a, b, c = st.columns(3)
             if a.button("Pause", disabled=status.state != "running"):
                 current.pause()
@@ -125,6 +129,10 @@ def main():
             metrics[1].metric("Processing FPS", f"{status.processing_fps:.2f}")
             metrics[2].metric("Entry events", status.events)
             metrics[3].metric("RAM / CPU cores", f"{status.ram_mb:.0f} MB / {status.cpu_percent / 100:.1f}")
+            if status.frames:
+                st.caption(f"Latest frame: {status.frame_latency_ms:.0f} ms · startup: {status.startup_seconds:.1f}s")
+                if status.source_fps and status.processing_fps < status.source_fps * .9:
+                    st.info(f"Processing below source rate ({status.source_fps:.1f} FPS). Recorded frames are preserved; playback can lag.")
             if status.last_error:
                 st.error(status.last_error)
             if status.latest_event:

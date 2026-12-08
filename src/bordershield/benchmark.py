@@ -16,8 +16,8 @@ def checksum(path: str) -> str:
 
 
 def compare_models(video: str, weights: list[str], frames: int = 100, warmup: int = 3,
-                   image_size: int = 640, confidence: float = 0.35, device: str = "cpu",
-                   fps: float | None = None) -> dict:
+                   image_size: int = 320, confidence: float = 0.35, device: str = "cpu",
+                   fps: float | None = None, cpu_threads: int = 2) -> dict:
     import psutil
 
     if frames < 1 or warmup < 0:
@@ -26,7 +26,7 @@ def compare_models(video: str, weights: list[str], frames: int = 100, warmup: in
     results = []
     for weight in weights:
         settings = Settings(video, weight, image_size=image_size, confidence=confidence,
-                            device=device, fps_override=fps)
+                            device=device, fps_override=fps, cpu_threads=cpu_threads)
         source = tracker = None
         try:
             tracker = YoloTracker(settings)

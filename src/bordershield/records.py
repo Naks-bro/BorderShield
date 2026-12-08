@@ -59,7 +59,7 @@ class Settings:
     weights: str
     data_dir: str = "data"
     confidence: float = 0.35
-    image_size: int = 640
+    image_size: int = 320
     device: str = "cpu"
     fps_override: float | None = None
     boundary_margin: float = 0.005
@@ -69,8 +69,11 @@ class Settings:
     recovery_seconds: float = 3.0
     recovery_speed: float = 0.75
     recovery_distance: float = 0.6
+    cpu_threads: int = 2
 
     def __post_init__(self):
+        if type(self.cpu_threads) is not int or not 1 <= self.cpu_threads <= 32:
+            raise ValueError("CPU threads must be an integer from 1 to 32")
         if not 0 < self.confidence <= 1:
             raise ValueError("Confidence must be in (0, 1]")
         if self.image_size < 32 or self.image_size % 32:
@@ -104,3 +107,7 @@ class Status:
     ram_mb: float = 0.0
     last_error: str | None = None
     latest_event: dict | None = None
+    phase: str = "Idle"
+    startup_seconds: float = 0.0
+    frame_latency_ms: float = 0.0
+    source_fps: float | None = None
