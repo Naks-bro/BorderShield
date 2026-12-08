@@ -95,4 +95,8 @@ contains the shared working instructions; no private Codex configuration is need
 Run the test suite before making changes. Keep `.basecamp/`, local environments,
 weights, footage, databases and outputs untracked. The older prototype remains
 outside this repository, archived in place. No code imports or runtime paths depend
-on it. Research reports and academic documents are deferred.
+on it. The [phase handoff](docs/phase-20-final-project.md) indexes the reviewed
+architecture, evidence and individual commits. Representative accuracy, sustained
+performance and the physical camera demonstration remain open; the slow measured
+full-pipeline run did not meet the exploratory FPS target. Formal academic
+deliverables still require review against the actual evidence.

@@ -13,6 +13,10 @@ outside-to-inside entry events, snapshots, SQLite/JSON history and Streamlit.
 No cloud services, microservices, model training, identity recognition or sensors.
 Never claim accuracy, real-time performance or novelty without measured evidence.
 
+Continuation checkpoint: `docs/phase-20-final-project.md` indexes the 8 December
+2026 phase commits and unresolved gates. Phase records are checkpoints, not proof
+that research, sustained performance or the physical camera demo is complete.
+
 ## Structure and commands
 
 - `src/bordershield/`: records, geometry, assessment, vision, storage, controller,
